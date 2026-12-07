@@ -1,3 +1,5 @@
+import csv
+import io
 import subprocess
 import sys
 import tempfile
@@ -8,9 +10,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 
 
-def run_cli(catalog, price):
+def run_cli(catalog, price, *options):
     return subprocess.run(
-        [sys.executable, str(ROOT / "compare.py"), str(catalog), str(price)],
+        [sys.executable, str(ROOT / "compare.py"), str(catalog), str(price), *options],
         check=True, capture_output=True, encoding="utf-8",
     ).stdout
 
@@ -28,6 +30,23 @@ class CatalogComparisonTests(unittest.TestCase):
         output = run_cli(ROOT / "catalog.csv", ROOT / "price.csv")
         self.assertEqual(output, (ROOT / "result.txt").read_text(encoding="utf-8"))
         self.assertEqual(len(output.splitlines()), 8)
+
+    def test_csv_keeps_one_row_per_sku_and_holds_unverified_updates(self):
+        output = run_cli(ROOT / "catalog.csv", ROOT / "price.csv", "--csv")
+        table = list(csv.DictReader(io.StringIO(output), delimiter=";"))
+        rows = {row["Артикул"]: row for row in table}
+        self.assertEqual(len(table), len(rows))
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(rows["PBM-205"]["Цена в прайсе, ₽/шт."], "240")
+        self.assertEqual(rows["PBM-205"]["Остаток в прайсе, шт."], "20")
+        self.assertEqual(rows["PBM-410"]["Остаток в прайсе, шт."], "0")
+        self.assertEqual(rows["PBM-410"]["Доступен для публикации"], "Нет")
+        self.assertEqual(rows["PBM-310"]["Цена в каталоге, ₽/шт."], "1050")
+        for sku in ("PBM-310", "PBM-520", "PBM-820"):
+            self.assertEqual(rows[sku]["Цена в прайсе, ₽/шт."], "")
+            self.assertEqual(rows[sku]["Остаток в прайсе, шт."], "")
+            self.assertEqual(rows[sku]["Статус"], "НА ПРОВЕРКУ")
+        self.assertEqual(output, (ROOT / "result.csv").read_text(encoding="utf-8"))
 
     def test_pack_conversion_and_duplicate_after_normalization(self):
         lines = self.compare_files(

@@ -1,5 +1,6 @@
 import argparse
 import csv
+import sys
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
@@ -66,8 +67,7 @@ def rub(value):
 def compare(old, new):
     if new is None:
         return "НЕТ В ПРАЙСЕ", "актуальный остаток неизвестен"
-    name, total, size, packs = new
-    unit, stock = kopecks(total / size), size * packs
+    name, unit, stock = new
     if old is None:
         status = "НОВАЯ"
         details = [f"цена {rub(unit)} ₽/шт.", f"остаток {stock} шт."]
@@ -87,28 +87,50 @@ def compare(old, new):
     return status, f"{name} — " + ", ".join(details)
 
 
-def report(catalog_path, price_path):
+def report(catalog_path, price_path, as_csv=False):
     catalog, supplier = read_rows(catalog_path), read_rows(price_path)
+    if as_csv:
+        writer = csv.writer(sys.stdout, delimiter=";", lineterminator="\n")
+        writer.writerow(["Артикул", "Название", "Цена в каталоге, ₽/шт.", "Цена в прайсе, ₽/шт.",
+                         "Остаток в каталоге, шт.", "Остаток в прайсе, шт.", "Статус",
+                         "Доступен для публикации", "Подробности", "Исходные строки"])
     for sku in sorted(catalog.keys() | supplier.keys()):
-        sources = [("каталог", catalog.get(sku, [])), ("прайс", supplier.get(sku, []))]
+        catalog_rows, price_rows = catalog.get(sku, []), supplier.get(sku, [])
+        sources = [("каталог", catalog_rows), ("прайс", price_rows)]
         refs = [source + " " + ", ".join(str(n) for n, _ in rows)
                 for source, rows in sources if rows]
+        old = new = None
+        available = "Неизвестно"
         try:
             if not sku:
                 raise ValueError("пустой артикул")
-            old, new = (unique_record(rows, source) for source, rows in sources)
+            old = unique_record(catalog_rows, "каталог")
+            offer = unique_record(price_rows, "прайс")
+            if offer:
+                name, total, size, packs = offer
+                new = (name, kopecks(total / size), size * packs)
+                available = "Да" if packs else "Нет"
             status, detail = compare(old, new)
             for source, rows in sources:
                 if len(rows) > 1:
                     detail += f" (одинаковые строки: {source}, учтены один раз)"
         except ValueError as error:
             status, detail = "НА ПРОВЕРКУ", str(error)
-        print(f"{sku or '—'} | {status} | {detail} | {' / '.join(refs)}")
+            available = "На проверку"
+        source_lines = " / ".join(refs)
+        if as_csv:
+            names = dict.fromkeys(fields[0] for _, fields in price_rows if fields and fields[0])
+            writer.writerow([sku, " / ".join(names), rub(kopecks(old[0])) if old else "",
+                             rub(new[1]) if new else "", old[1] if old else "",
+                             new[2] if new else "", status, available, detail, source_lines])
+        else:
+            print(f"{sku or '—'} | {status} | {detail} | {source_lines}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Сверка каталога и прайса по артикулам")
     parser.add_argument("catalog", help="CSV текущего каталога")
     parser.add_argument("price", help="CSV прайса поставщика")
+    parser.add_argument("--csv", action="store_true", help="вывести сверку таблицей CSV")
     args = parser.parse_args()
-    report(args.catalog, args.price)
+    report(args.catalog, args.price, args.csv)
